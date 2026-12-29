@@ -1,0 +1,496 @@
+name: Build NR Toggle APK
+
+on:
+  push:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Create App Files and Build APK
+        run: |
+          set -e
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BUILD_TOOLS=$(ls -d "$SDK"/build-tools/* | sort -V | tail -n 1)
+          PLATFORM=$(ls -d "$SDK"/platforms/android-* | sort -V | tail -n 1)
+          echo "Using build-tools: $BUILD_TOOLS"
+          echo "Using platform: $PLATFORM"
+
+          mkdir -p src/com/shortcut/nrtoggle res/xml res/values res/drawable gen classes dex
+
+          cat << 'EOF' > AndroidManifest.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android"
+              package="com.shortcut.nrtoggle">
+
+              <application
+                  android:label="NR Toggle"
+                  android:icon="@drawable/ic_launcher"
+                  android:allowBackup="false">
+
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:theme="@android:style/Theme.Black.NoTitleBar">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN" />
+                          <category android:name="android.intent.category.LAUNCHER" />
+                      </intent-filter>
+                  </activity>
+
+                  <service
+                      android:name=".NrAccessibilityService"
+                      android:label="NR Toggle"
+                      android:exported="true"
+                      android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+                      <intent-filter>
+                          <action android:name="android.accessibilityservice.AccessibilityService" />
+                      </intent-filter>
+                      <meta-data
+                          android:name="android.accessibilityservice"
+                          android:resource="@xml/accessibility_service_config" />
+                  </service>
+
+              </application>
+          </manifest>
+          EOF
+
+          cat << 'EOF' > res/values/strings.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <string name="service_desc">Selects NR only or Auto mode inside Phone Info when triggered from NR Toggle.</string>
+          </resources>
+          EOF
+
+          cat << 'EOF' > res/xml/accessibility_service_config.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
+              android:description="@string/service_desc"
+              android:accessibilityEventTypes="typeWindowStateChanged|typeWindowContentChanged"
+              android:accessibilityFeedbackType="feedbackGeneric"
+              android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
+              android:canRetrieveWindowContent="true"
+              android:notificationTimeout="100"
+              android:packageNames="com.android.phone,com.android.settings,android" />
+          EOF
+
+          cat << 'EOF' > res/drawable/ic_launcher.xml
+          <?xml version="1.0" encoding="utf-8"?>
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp"
+              android:height="108dp"
+              android:viewportWidth="108"
+              android:viewportHeight="108">
+              <path
+                  android:fillColor="#000000"
+                  android:pathData="M0,0h108v108h-108z" />
+              <path
+                  android:fillColor="#1E88E5"
+                  android:pathData="M60,22 L34,58 L52,58 L46,86 L74,48 L56,48 Z" />
+          </vector>
+          EOF
+
+          cat << 'EOF' > src/com/shortcut/nrtoggle/MainActivity.java
+          package com.shortcut.nrtoggle;
+
+          import android.app.Activity;
+          import android.content.ComponentName;
+          import android.content.Intent;
+          import android.graphics.Color;
+          import android.graphics.drawable.GradientDrawable;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.text.TextUtils;
+          import android.view.Gravity;
+          import android.view.View;
+          import android.widget.Button;
+          import android.widget.LinearLayout;
+          import android.widget.TextView;
+          import android.widget.Toast;
+
+          public class MainActivity extends Activity {
+
+              private static final String[] MODES_NR_ONLY = {
+                  "NR only"
+              };
+
+              private static final String[] MODES_AUTO = {
+                  "NR/LTE/GSM/WCDMA",
+                  "NR/LTE/TDSCDMA/GSM/WCDMA",
+                  "NR/LTE/WCDMA"
+              };
+
+              private static final String[][] RADIO_TARGETS = {
+                  {"com.android.phone", "com.android.phone.settings.RadioInfo"},
+                  {"com.android.settings", "com.android.settings.RadioInfo"}
+              };
+
+              private TextView statusText;
+
+              @Override
+              protected void onCreate(Bundle savedInstanceState) {
+                  super.onCreate(savedInstanceState);
+
+                  LinearLayout layout = new LinearLayout(this);
+                  layout.setOrientation(LinearLayout.VERTICAL);
+                  layout.setGravity(Gravity.CENTER);
+                  layout.setBackgroundColor(Color.BLACK);
+                  layout.setPadding(64, 64, 64, 64);
+
+                  TextView title = new TextView(this);
+                  title.setText("NR Toggle");
+                  title.setTextColor(Color.WHITE);
+                  title.setTextSize(26);
+                  title.setGravity(Gravity.CENTER);
+
+                  statusText = new TextView(this);
+                  statusText.setTextSize(14);
+                  statusText.setGravity(Gravity.CENTER);
+                  statusText.setPadding(0, 12, 0, 48);
+
+                  Button btnNrOnly = makeButton("Force NR Only (5G)", "#1E88E5");
+                  btnNrOnly.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          triggerSwitch(MODES_NR_ONLY);
+                      }
+                  });
+
+                  Button btnAuto = makeButton("Restore Auto (5G / 4G)", "#262626");
+                  btnAuto.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          triggerSwitch(MODES_AUTO);
+                      }
+                  });
+
+                  Button btnOpen = makeButton("Open Phone Info", "#141414");
+                  btnOpen.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          NrAccessibilityService.disarm();
+                          if (!openRadioInfo()) {
+                              Toast.makeText(MainActivity.this, "Could not open Phone Info.", Toast.LENGTH_SHORT).show();
+                          }
+                      }
+                  });
+
+                  LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
+                          LinearLayout.LayoutParams.MATCH_PARENT,
+                          LinearLayout.LayoutParams.WRAP_CONTENT);
+                  params.setMargins(0, 20, 0, 20);
+
+                  layout.addView(title);
+                  layout.addView(statusText);
+                  layout.addView(btnNrOnly, params);
+                  layout.addView(btnAuto, params);
+                  layout.addView(btnOpen, params);
+                  setContentView(layout);
+              }
+
+              @Override
+              protected void onResume() {
+                  super.onResume();
+                  if (isAccessibilityEnabled()) {
+                      statusText.setText("Accessibility Service: ON");
+                      statusText.setTextColor(Color.parseColor("#4CAF50"));
+                  } else {
+                      statusText.setText("Accessibility Service: OFF (Tap a button to enable)");
+                      statusText.setTextColor(Color.parseColor("#FFB300"));
+                  }
+              }
+
+              private Button makeButton(String text, String hexColor) {
+                  Button b = new Button(this);
+                  b.setText(text);
+                  b.setTextColor(Color.WHITE);
+                  b.setTextSize(16);
+                  b.setAllCaps(false);
+                  b.setPadding(36, 44, 36, 44);
+                  GradientDrawable bg = new GradientDrawable();
+                  bg.setColor(Color.parseColor(hexColor));
+                  bg.setCornerRadius(28f);
+                  b.setBackground(bg);
+                  return b;
+              }
+
+              private void triggerSwitch(String[] targetModes) {
+                  if (!isAccessibilityEnabled()) {
+                      Toast.makeText(this, "Turn on 'NR Toggle' in Accessibility Settings", Toast.LENGTH_LONG).show();
+                      startActivity(new Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS));
+                      return;
+                  }
+
+                  NrAccessibilityService.arm(targetModes);
+                  if (!openRadioInfo()) {
+                      NrAccessibilityService.disarm();
+                      Toast.makeText(this, "Could not open Phone Info on this device.", Toast.LENGTH_SHORT).show();
+                  }
+              }
+
+              private boolean openRadioInfo() {
+                  for (String[] target : RADIO_TARGETS) {
+                      try {
+                          Intent intent = new Intent(Intent.ACTION_MAIN);
+                          intent.setComponent(new ComponentName(target[0], target[1]));
+                          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                          startActivity(intent);
+                          return true;
+                      } catch (Exception ignored) {
+                      }
+                  }
+                  return false;
+              }
+
+              private boolean isAccessibilityEnabled() {
+                  String pkg = getPackageName();
+                  String full = pkg + "/" + NrAccessibilityService.class.getName();
+                  String shortName = pkg + "/." + NrAccessibilityService.class.getSimpleName();
+                  String enabled = Settings.Secure.getString(
+                          getContentResolver(), Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES);
+                  if (TextUtils.isEmpty(enabled)) return false;
+                  for (String service : enabled.split(":")) {
+                      if (service.equalsIgnoreCase(full) || service.equalsIgnoreCase(shortName)) {
+                          return true;
+                      }
+                  }
+                  return false;
+              }
+          }
+          EOF
+
+          cat << 'EOF' > src/com/shortcut/nrtoggle/NrAccessibilityService.java
+          package com.shortcut.nrtoggle;
+
+          import android.accessibilityservice.AccessibilityService;
+          import android.os.Handler;
+          import android.os.Looper;
+          import android.view.accessibility.AccessibilityEvent;
+          import android.view.accessibility.AccessibilityNodeInfo;
+          import java.util.ArrayList;
+          import java.util.List;
+
+          public class NrAccessibilityService extends AccessibilityService {
+
+              private static volatile String[] targetModes = null;
+              private static volatile boolean dropdownClicked = false;
+              private static volatile boolean scrollUp = false;
+              private static volatile long armedUntilMs = 0;
+              private static volatile long lastActionMs = 0;
+
+              private final Handler handler = new Handler(Looper.getMainLooper());
+
+              public static void arm(String[] modes) {
+                  targetModes = modes;
+                  dropdownClicked = false;
+                  scrollUp = false;
+                  lastActionMs = 0;
+                  armedUntilMs = System.currentTimeMillis() + 8000;
+              }
+
+              public static void disarm() {
+                  targetModes = null;
+                  dropdownClicked = false;
+                  scrollUp = false;
+                  armedUntilMs = 0;
+              }
+
+              @Override
+              public void onAccessibilityEvent(AccessibilityEvent event) {
+                  String[] modes = targetModes;
+                  if (modes == null) return;
+
+                  long now = System.currentTimeMillis();
+                  if (now > armedUntilMs) {
+                      disarm();
+                      return;
+                  }
+                  if (now - lastActionMs < 250) return;
+
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root == null) return;
+
+                  if (!dropdownClicked) {
+                      AccessibilityNodeInfo spinner = findSpinner(root);
+                      if (spinner != null) {
+                          dropdownClicked = true;
+                          lastActionMs = now;
+                          spinner.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                      } else {
+                          lastActionMs = now;
+                          scrollFirstScrollable(root, false);
+                      }
+                  } else {
+                      if (selectTargetOption(root, modes)) {
+                          disarm();
+                          handler.postDelayed(new Runnable() {
+                              @Override
+                              public void run() {
+                                  performGlobalAction(GLOBAL_ACTION_BACK);
+                              }
+                          }, 350);
+                      } else {
+                          AccessibilityNodeInfo listView = findListView(root);
+                          if (listView != null) {
+                              lastActionMs = now;
+                              int action = scrollUp
+                                      ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                                      : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+                              if (!listView.performAction(action)) {
+                                  scrollUp = !scrollUp;
+                                  int reverse = scrollUp
+                                          ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                                          : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD;
+                                  listView.performAction(reverse);
+                              }
+                          }
+                      }
+                  }
+              }
+
+              private AccessibilityNodeInfo findSpinner(AccessibilityNodeInfo root) {
+                  String[] ids = {
+                      "com.android.phone:id/preferredNetworkType",
+                      "com.android.settings:id/preferredNetworkType"
+                  };
+                  for (String id : ids) {
+                      List<AccessibilityNodeInfo> nodes = root.findAccessibilityNodeInfosByViewId(id);
+                      if (nodes != null && !nodes.isEmpty()) {
+                          return nodes.get(0);
+                      }
+                  }
+                  List<AccessibilityNodeInfo> spinners = new ArrayList<>();
+                  collectSpinners(root, spinners);
+                  if (spinners.size() >= 2) {
+                      return spinners.get(1);
+                  }
+                  return null;
+              }
+
+              private void collectSpinners(AccessibilityNodeInfo node, List<AccessibilityNodeInfo> out) {
+                  if (node == null) return;
+                  CharSequence cls = node.getClassName();
+                  if (cls != null && cls.toString().contains("Spinner")) {
+                      out.add(node);
+                  }
+                  for (int i = 0; i < node.getChildCount(); i++) {
+                      collectSpinners(node.getChild(i), out);
+                  }
+              }
+
+              private boolean selectTargetOption(AccessibilityNodeInfo root, String[] modes) {
+                  for (String modeText : modes) {
+                      List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(modeText);
+                      if (matches == null) continue;
+                      for (AccessibilityNodeInfo node : matches) {
+                          CharSequence text = node.getText();
+                          if (text != null && text.toString().trim().equalsIgnoreCase(modeText)) {
+                              AccessibilityNodeInfo clickable = node;
+                              while (clickable != null && !clickable.isClickable()) {
+                                  clickable = clickable.getParent();
+                              }
+                              if (clickable != null) {
+                                  clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                  return true;
+                              }
+                          }
+                      }
+                  }
+                  return false;
+              }
+
+              private boolean scrollFirstScrollable(AccessibilityNodeInfo node, boolean backward) {
+                  if (node == null) return false;
+                  if (node.isScrollable()) {
+                      return node.performAction(backward
+                              ? AccessibilityNodeInfo.ACTION_SCROLL_BACKWARD
+                              : AccessibilityNodeInfo.ACTION_SCROLL_FORWARD);
+                  }
+                  for (int i = 0; i < node.getChildCount(); i++) {
+                      if (scrollFirstScrollable(node.getChild(i), backward)) return true;
+                  }
+                  return false;
+              }
+
+              private AccessibilityNodeInfo findListView(AccessibilityNodeInfo node) {
+                  if (node == null) return null;
+                  CharSequence cls = node.getClassName();
+                  if (cls != null && cls.toString().contains("ListView") && node.isScrollable()) {
+                      return node;
+                  }
+                  for (int i = 0; i < node.getChildCount(); i++) {
+                      AccessibilityNodeInfo found = findListView(node.getChild(i));
+                      if (found != null) return found;
+                  }
+                  return null;
+              }
+
+              @Override
+              public void onInterrupt() {
+                  disarm();
+              }
+          }
+          EOF
+
+          "$BUILD_TOOLS/aapt2" compile --dir res -o compiled_res.zip
+
+          "$BUILD_TOOLS/aapt2" link \
+            -I "$PLATFORM/android.jar" \
+            --manifest AndroidManifest.xml \
+            --min-sdk-version 26 \
+            --target-sdk-version 34 \
+            --version-code 1 \
+            --version-name "1.0" \
+            --java gen \
+            -o app-unaligned.apk \
+            compiled_res.zip
+
+          javac -Xlint:-options -source 1.8 -target 1.8 \
+            -classpath "$PLATFORM/android.jar" \
+            -d classes \
+            src/com/shortcut/nrtoggle/*.java \
+            gen/com/shortcut/nrtoggle/R.java
+
+          "$BUILD_TOOLS/d8" \
+            --min-api 26 \
+            --lib "$PLATFORM/android.jar" \
+            --output dex \
+            $(find classes -name "*.class")
+
+          (cd dex && zip -u ../app-unaligned.apk classes.dex)
+
+          "$BUILD_TOOLS/zipalign" -f -p 4 app-unaligned.apk app-aligned.apk
+
+          keytool -genkeypair -v \
+            -keystore debug.keystore \
+            -storepass android \
+            -alias nrtoggle \
+            -keypass android \
+            -keyalg RSA \
+            -keysize 2048 \
+            -validity 10000 \
+            -dname "CN=NRToggle, OU=Personal, O=Personal, L=Local, S=Local, C=IN"
+
+          "$BUILD_TOOLS/apksigner" sign \
+            --ks debug.keystore \
+            --ks-pass pass:android \
+            --ks-key-alias nrtoggle \
+            --key-pass pass:android \
+            --out NR-Toggle.apk \
+            app-aligned.apk
+
+          "$BUILD_TOOLS/apksigner" verify NR-Toggle.apk
+          ls -lh NR-Toggle.apk
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: NR-Toggle-APK
+          path: NR-Toggle.apk
