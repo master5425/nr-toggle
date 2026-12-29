@@ -20,8 +20,6 @@ jobs:
           SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
           BUILD_TOOLS=$(ls -d "$SDK"/build-tools/* | sort -V | tail -n 1)
           PLATFORM=$(ls -d "$SDK"/platforms/android-* | sort -V | tail -n 1)
-          echo "Using build-tools: $BUILD_TOOLS"
-          echo "Using platform: $PLATFORM"
 
           mkdir -p src/com/shortcut/nrtoggle res/xml res/values res/drawable gen classes dex
 
@@ -77,8 +75,7 @@ jobs:
               android:accessibilityFeedbackType="feedbackGeneric"
               android:accessibilityFlags="flagReportViewIds|flagRetrieveInteractiveWindows"
               android:canRetrieveWindowContent="true"
-              android:notificationTimeout="100"
-              android:packageNames="com.android.phone,com.android.settings,android" />
+              android:notificationTimeout="100" />
           EOF
 
           cat << 'EOF' > res/drawable/ic_launcher.xml
@@ -105,6 +102,7 @@ jobs:
           import android.content.Intent;
           import android.graphics.Color;
           import android.graphics.drawable.GradientDrawable;
+          import android.net.Uri;
           import android.os.Bundle;
           import android.provider.Settings;
           import android.text.TextUtils;
@@ -129,10 +127,15 @@ jobs:
 
               private static final String[][] RADIO_TARGETS = {
                   {"com.android.phone", "com.android.phone.settings.RadioInfo"},
-                  {"com.android.settings", "com.android.settings.RadioInfo"}
+                  {"com.android.phone", "com.android.phone.RadioInfo"},
+                  {"com.android.settings", "com.android.settings.RadioInfo"},
+                  {"com.android.settings", "com.android.settings.Settings$RadioInfoActivity"},
+                  {"com.android.settings", "com.android.settings.TestingSettings"},
+                  {"com.android.settings", "com.android.settings.Settings$TestingSettingsActivity"}
               };
 
               private TextView statusText;
+              private TextView errorText;
 
               @Override
               protected void onCreate(Bundle savedInstanceState) {
@@ -145,7 +148,7 @@ jobs:
                   layout.setPadding(64, 64, 64, 64);
 
                   TextView title = new TextView(this);
-                  title.setText("NR Toggle");
+                  title.setText("NR Toggle v1.1");
                   title.setTextColor(Color.WHITE);
                   title.setTextSize(26);
                   title.setGravity(Gravity.CENTER);
@@ -153,7 +156,7 @@ jobs:
                   statusText = new TextView(this);
                   statusText.setTextSize(14);
                   statusText.setGravity(Gravity.CENTER);
-                  statusText.setPadding(0, 12, 0, 48);
+                  statusText.setPadding(0, 12, 0, 36);
 
                   Button btnNrOnly = makeButton("Force NR Only (5G)", "#1E88E5");
                   btnNrOnly.setOnClickListener(new View.OnClickListener() {
@@ -176,22 +179,43 @@ jobs:
                       @Override
                       public void onClick(View v) {
                           NrAccessibilityService.disarm();
-                          if (!openRadioInfo()) {
-                              Toast.makeText(MainActivity.this, "Could not open Phone Info.", Toast.LENGTH_SHORT).show();
+                          openRadioInfo();
+                      }
+                  });
+
+                  Button btnDial = makeButton("Open via Dialer (*#*#4636#*#*)", "#141414");
+                  btnDial.setOnClickListener(new View.OnClickListener() {
+                      @Override
+                      public void onClick(View v) {
+                          NrAccessibilityService.arm(MODES_NR_ONLY);
+                          try {
+                              Intent dial = new Intent(Intent.ACTION_DIAL);
+                              dial.setData(Uri.parse("tel:" + Uri.encode("*#*#4636#*#*")));
+                              startActivity(dial);
+                          } catch (Exception e) {
+                              errorText.setText("Dialer error: " + e.getClass().getSimpleName());
                           }
                       }
                   });
 
+                  errorText = new TextView(this);
+                  errorText.setTextColor(Color.parseColor("#EF5350"));
+                  errorText.setTextSize(12);
+                  errorText.setGravity(Gravity.CENTER);
+                  errorText.setPadding(0, 28, 0, 0);
+
                   LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(
                           LinearLayout.LayoutParams.MATCH_PARENT,
                           LinearLayout.LayoutParams.WRAP_CONTENT);
-                  params.setMargins(0, 20, 0, 20);
+                  params.setMargins(0, 16, 0, 16);
 
                   layout.addView(title);
                   layout.addView(statusText);
                   layout.addView(btnNrOnly, params);
                   layout.addView(btnAuto, params);
                   layout.addView(btnOpen, params);
+                  layout.addView(btnDial, params);
+                  layout.addView(errorText);
                   setContentView(layout);
               }
 
@@ -211,9 +235,9 @@ jobs:
                   Button b = new Button(this);
                   b.setText(text);
                   b.setTextColor(Color.WHITE);
-                  b.setTextSize(16);
+                  b.setTextSize(15);
                   b.setAllCaps(false);
-                  b.setPadding(36, 44, 36, 44);
+                  b.setPadding(36, 40, 36, 40);
                   GradientDrawable bg = new GradientDrawable();
                   bg.setColor(Color.parseColor(hexColor));
                   bg.setCornerRadius(28f);
@@ -231,21 +255,33 @@ jobs:
                   NrAccessibilityService.arm(targetModes);
                   if (!openRadioInfo()) {
                       NrAccessibilityService.disarm();
-                      Toast.makeText(this, "Could not open Phone Info on this device.", Toast.LENGTH_SHORT).show();
                   }
               }
 
               private boolean openRadioInfo() {
+                  errorText.setText("");
+                  StringBuilder log = new StringBuilder();
+                  String[] actions = { null, Intent.ACTION_MAIN };
+
                   for (String[] target : RADIO_TARGETS) {
-                      try {
-                          Intent intent = new Intent(Intent.ACTION_MAIN);
-                          intent.setComponent(new ComponentName(target[0], target[1]));
-                          intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                          startActivity(intent);
-                          return true;
-                      } catch (Exception ignored) {
+                      for (String action : actions) {
+                          try {
+                              Intent intent = (action == null) ? new Intent() : new Intent(action);
+                              intent.setComponent(new ComponentName(target[0], target[1]));
+                              intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                              startActivity(intent);
+                              return true;
+                          } catch (Exception e) {
+                              if (action == null) {
+                                  String cls = target[1].substring(target[1].lastIndexOf('.') + 1);
+                                  log.append(cls).append(": ")
+                                     .append(e.getClass().getSimpleName()).append("\n");
+                              }
+                          }
                       }
                   }
+
+                  errorText.setText("Direct launch blocked:\n" + log.toString().trim());
                   return false;
               }
 
@@ -292,7 +328,7 @@ jobs:
                   dropdownClicked = false;
                   scrollUp = false;
                   lastActionMs = 0;
-                  armedUntilMs = System.currentTimeMillis() + 8000;
+                  armedUntilMs = System.currentTimeMillis() + 10000;
               }
 
               public static void disarm() {
@@ -323,10 +359,14 @@ jobs:
                           dropdownClicked = true;
                           lastActionMs = now;
                           spinner.performAction(AccessibilityNodeInfo.ACTION_CLICK);
-                      } else {
-                          lastActionMs = now;
-                          scrollFirstScrollable(root, false);
+                          return;
                       }
+                      if (clickTestingMenuItem(root)) {
+                          lastActionMs = now;
+                          return;
+                      }
+                      lastActionMs = now;
+                      scrollFirstScrollable(root, false);
                   } else {
                       if (selectTargetOption(root, modes)) {
                           disarm();
@@ -353,6 +393,28 @@ jobs:
                           }
                       }
                   }
+              }
+
+              private boolean clickTestingMenuItem(AccessibilityNodeInfo root) {
+                  String[] labels = { "Phone information", "Phone info" };
+                  for (String label : labels) {
+                      List<AccessibilityNodeInfo> matches = root.findAccessibilityNodeInfosByText(label);
+                      if (matches == null) continue;
+                      for (AccessibilityNodeInfo node : matches) {
+                          CharSequence text = node.getText();
+                          if (text != null && text.toString().trim().equalsIgnoreCase(label)) {
+                              AccessibilityNodeInfo clickable = node;
+                              while (clickable != null && !clickable.isClickable()) {
+                                  clickable = clickable.getParent();
+                              }
+                              if (clickable != null) {
+                                  clickable.performAction(AccessibilityNodeInfo.ACTION_CLICK);
+                                  return true;
+                              }
+                          }
+                      }
+                  }
+                  return false;
               }
 
               private AccessibilityNodeInfo findSpinner(AccessibilityNodeInfo root) {
@@ -446,8 +508,8 @@ jobs:
             --manifest AndroidManifest.xml \
             --min-sdk-version 26 \
             --target-sdk-version 34 \
-            --version-code 1 \
-            --version-name "1.0" \
+            --version-code 2 \
+            --version-name "1.1" \
             --java gen \
             -o app-unaligned.apk \
             compiled_res.zip
@@ -487,7 +549,6 @@ jobs:
             app-aligned.apk
 
           "$BUILD_TOOLS/apksigner" verify NR-Toggle.apk
-          ls -lh NR-Toggle.apk
 
       - name: Upload APK
         uses: actions/upload-artifact@v4
