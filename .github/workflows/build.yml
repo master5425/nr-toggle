@@ -58,7 +58,9 @@ jobs:
           cat << 'EOF' > res/xml/service_config.xml
           <accessibility-service xmlns:android="http://schemas.android.com/apk/res/android"
               android:description="@string/service_desc"
-              android:accessibilityEventTypes="typeWindowStateChanged"
+              android:accessibilityEventTypes="typeAllMask"
+              android:isAccessibilityTool="true"
+              android:notificationTimeout="100"
               android:accessibilityFeedbackType="feedbackGeneric"
               android:accessibilityFlags="flagReportViewIds|flagIncludeNotImportantViews|flagRetrieveInteractiveWindows"
               android:canRetrieveWindowContent="true" />
@@ -160,6 +162,7 @@ jobs:
           import android.os.Looper;
           import android.view.accessibility.AccessibilityEvent;
           import android.view.accessibility.AccessibilityNodeInfo;
+          import android.view.accessibility.AccessibilityWindowInfo;
           import android.widget.Toast;
           import java.util.ArrayList;
           import java.util.List;
@@ -176,12 +179,24 @@ jobs:
                   public void run() {
                       if (System.currentTimeMillis() > deadline) { fail(); return; }
                       if (System.currentTimeMillis() >= waitUntil) {
-                          AccessibilityNodeInfo root = getRootInActiveWindow();
+                          AccessibilityNodeInfo root = screen();
                           if (root != null && step(root)) return;
                       }
                       handler.postDelayed(this, 300);
                   }
               };
+
+              /* Some phones return no active window, so fall back to the window list. */
+              private AccessibilityNodeInfo screen() {
+                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  if (root != null) return root;
+                  for (AccessibilityWindowInfo w : getWindows()) {
+                      if (w.getType() != AccessibilityWindowInfo.TYPE_APPLICATION) continue;
+                      AccessibilityNodeInfo r = w.getRoot();
+                      if (r != null) return r;
+                  }
+                  return null;
+              }
 
               void arm(boolean nr, boolean dial) {
                   handler.removeCallbacksAndMessages(null);
@@ -343,7 +358,12 @@ jobs:
               private void fail() {
                   StringBuilder log = new StringBuilder("dialer=" + ResolveInfoHolder.dialer
                       + " attempt=" + attempt + " keys=" + keyIndex + " picking=" + picking + "\n");
-                  AccessibilityNodeInfo root = getRootInActiveWindow();
+                  for (AccessibilityWindowInfo w : getWindows()) {
+                      AccessibilityNodeInfo r = w.getRoot();
+                      log.append("window type=").append(w.getType()).append(" active=").append(w.isActive())
+                         .append(" pkg=").append(r == null ? "unreadable" : r.getPackageName()).append('\n');
+                  }
+                  AccessibilityNodeInfo root = screen();
                   if (root != null) {
                       log.append("screen=").append(root.getPackageName()).append('\n');
                       List<AccessibilityNodeInfo> all = new ArrayList<>();
@@ -368,7 +388,7 @@ jobs:
 
           "$BT/aapt2" compile --dir res -o res.zip
           "$BT/aapt2" link -I "$PLATFORM/android.jar" --manifest AndroidManifest.xml \
-            --min-sdk-version 26 --target-sdk-version 34 --version-code 3 --version-name "1.2" \
+            --min-sdk-version 26 --target-sdk-version 34 --version-code 4 --version-name "1.3" \
             --java gen -o app-unaligned.apk res.zip
           javac -Xlint:-options -source 1.8 -target 1.8 -classpath "$PLATFORM/android.jar" \
             -d classes src/com/shortcut/nrtoggle/*.java
